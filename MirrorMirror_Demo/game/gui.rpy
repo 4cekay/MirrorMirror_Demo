@@ -427,3 +427,248 @@ define gui.nvl_button_xalign = 0.0
 ## www.renpy.org/doc/html/style_properties.html#style-property-language
 
 define gui.language = "unicode"
+
+## Glass Stuff #################################################################
+
+init offset = 0
+
+init python:
+    import math
+
+    renpy.register_shader("glass.multi", variables="""
+        uniform vec4 u_skew;
+        uniform vec4 u_freq;
+        uniform float u_only;
+        uniform float u_distort;
+        uniform float u_disp;
+        uniform float u_dim;
+        uniform float u_zoom;
+        uniform vec4 u_panel0;
+        uniform vec4 u_panel1;
+        uniform vec4 u_panel2;
+        uniform vec4 u_panel3;
+        uniform vec4 u_panel4;
+        uniform vec4 u_panel5;
+        uniform vec4 u_panel6;
+        uniform vec4 u_panel7;
+        uniform vec4 u_panel8;
+        uniform vec4 u_panel9;
+        uniform sampler2D tex0;
+        attribute vec2 a_tex_coord;
+        varying vec2 v_tex_coord;
+    """, vertex_200="""
+        v_tex_coord = a_tex_coord;
+    """, fragment_functions="""
+        // fx = (zoom, distort, disp, dim)
+        // returns rgb = glass color, a = how much of this panel covers the pixel
+        // a panel with zero size (z <= x) is switched off
+        vec4 glass_panel(sampler2D tex, vec2 uv, vec4 panel, float skew, float freq, vec4 fx) {
+            float panel_on = step(0.0001, panel.z - panel.x);
+            vec2 size = max(panel.zw - panel.xy, vec2(0.0001));
+            vec2 p = (uv - panel.xy) / size;
+            float sx = p.x + (p.y - 0.5) * skew;
+            float inside = step(0.0, sx) * step(sx, 1.0) * step(0.0, p.y) * step(p.y, 1.0) * panel_on;
+            vec2 center = (panel.xy + panel.zw) * 0.5;
+            vec2 zuv = center + (uv - center) / fx.x;
+            float w = sin(p.x * freq) + 0.5 * sin(p.x * freq * 2.3 + 1.7);
+            float off = w * fx.y;
+            vec3 col = vec3(
+                texture2D(tex, zuv + vec2(off * (1.0 - fx.z), 0.0)).r,
+                texture2D(tex, zuv + vec2(off,                0.0)).g,
+                texture2D(tex, zuv + vec2(off * (1.0 + fx.z), 0.0)).b
+            ) * fx.w;
+            return vec4(col, inside);
+        }
+    """, fragment_300="""
+        vec2 uv = v_tex_coord;
+        vec4 base = texture2D(tex0, uv);
+        vec4 fx = vec4(u_zoom, u_distort, u_disp, u_dim);
+
+        // u_only = 1: draw only the glass panels, transparent everywhere else
+        vec4 result = base * (1.0 - u_only);
+        vec4 g;
+
+        // panel 0 = dialogue (skew.x / freq.x)
+        g = glass_panel(tex0, uv, u_panel0, u_skew.x, u_freq.x, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+
+        // panels 1-3 = choices (skew.y / freq.y)
+        g = glass_panel(tex0, uv, u_panel1, u_skew.y, u_freq.y, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel2, u_skew.y, u_freq.y, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel3, u_skew.y, u_freq.y, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+
+        // panels 4-9 = save slots (skew.z / freq.z)
+        g = glass_panel(tex0, uv, u_panel4, u_skew.z, u_freq.z, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel5, u_skew.z, u_freq.z, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel6, u_skew.z, u_freq.z, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel7, u_skew.z, u_freq.z, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel8, u_skew.z, u_freq.z, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+        g = glass_panel(tex0, uv, u_panel9, u_skew.z, u_freq.z, fx);
+        result = mix(result, vec4(g.rgb, base.a), g.a);
+
+        gl_FragColor = result;
+    """)
+
+    GLASS_OFF = (0.0, 0.0, 0.0, 0.0)
+
+    ## dialogue + choice layout
+    GLASS_DIALOGUE = (142, 784, 1636, 248)   # x, y, w, h of the dialogue glass
+    GLASS_CHOICE_W = 1113                    # glass width on each choice bar
+    GLASS_CHOICE_H = 114                     # glass height on each choice bar
+    GLASS_BUTTON_H = 114                     # choice_button ysize
+    GLASS_CHOICE_CENTER_Y = 405              # choice_vbox ypos (it's centered on this)
+
+    ## save slots: where the top-left corner of the "fixed" in file_slots sits
+    GLASS_SAVE_ORIGIN = (0, 0)
+
+    ## side slant in degrees from vertical (0 = straight sides) from figma
+    GLASS_SKEW_DIALOGUE_DEG = 15.0           # dialogue box
+    GLASS_SKEW_CHOICE_DEG = 22.0             # choice bars
+    GLASS_SKEW_SAVE_DEG = 15.0               # save slots
+
+    def glass_rect(x, y, w, h):
+        sw = float(config.screen_width)
+        sh = float(config.screen_height)
+        return (x / sw, y / sh, (x + w) / sw, (y + h) / sh)
+
+    def glass_skew(deg, w, h):
+        ## converts a slant angle into the shader's skew value for a panel of size w x h
+        return math.tan(math.radians(deg)) * h / float(w)
+
+    def glass_choice_rects(n):
+        ## Where each choice bar sits for n buttons in the centered vbox
+        if n <= 0:
+            return [GLASS_OFF, GLASS_OFF, GLASS_OFF]
+        spacing = gui.choice_spacing
+        total = n * GLASS_BUTTON_H + (n - 1) * spacing
+        top = GLASS_CHOICE_CENTER_Y - total / 2.0
+        x = (config.screen_width - GLASS_CHOICE_W) / 2.0
+        rects = []
+        for i in range(3):
+            if i < n:
+                y = top + i * (GLASS_BUTTON_H + spacing) + (GLASS_BUTTON_H - GLASS_CHOICE_H) / 2.0
+                rects.append(glass_rect(x, y, GLASS_CHOICE_W, GLASS_CHOICE_H))
+            else:
+                rects.append(GLASS_OFF)
+        return rects
+
+    def glass_save_offset():
+        ## how far the slant pushes the top/bottom edges sideways, in pixels
+        return math.tan(math.radians(GLASS_SKEW_SAVE_DEG)) * gui.slot_button_height
+
+    def glass_save_rect(i):
+        ## grid for save slot i (0-5), left to right, top to bottom
+        w = gui.slot_button_width
+        h = gui.slot_button_height
+        col = i % gui.file_slot_cols
+        row = i // gui.file_slot_cols
+        off = glass_save_offset()
+        x = GLASS_SAVE_ORIGIN[0] + col * (w + gui.slot_spacing) + off / 2.0
+        y = GLASS_SAVE_ORIGIN[1] + row * (h + gui.slot_spacing)
+        return glass_rect(x, y, w - off, h)
+
+    def glass_save_skew():
+        w = gui.slot_button_width - glass_save_offset()
+        return (0.0, 0.0, glass_skew(GLASS_SKEW_SAVE_DEG, w, gui.slot_button_height), 0.0)
+
+    def glass_set(dialogue=None, choices=None):
+        ## update what should be showing, and touch the layer only if something changed
+        if dialogue is not None:
+            store.glass_dialogue = dialogue
+        if choices is not None:
+            store.glass_choices = min(choices, 3)
+
+        key = (store.glass_dialogue, store.glass_choices)
+        if key == store.glass_applied:
+            return
+        store.glass_applied = key
+
+        d, n = key
+        if not d and n == 0:
+            renpy.show_layer_at([], layer="master")
+            return
+
+        dialogue_rect = glass_rect(*GLASS_DIALOGUE) if d else GLASS_OFF
+        c = glass_choice_rects(n)
+
+        dialogue_skew = glass_skew(GLASS_SKEW_DIALOGUE_DEG, GLASS_DIALOGUE[2], GLASS_DIALOGUE[3])
+        choice_skew = glass_skew(GLASS_SKEW_CHOICE_DEG, GLASS_CHOICE_W, GLASS_CHOICE_H)
+        skew = (dialogue_skew, choice_skew, 0.0, 0.0)
+
+        renpy.show_layer_at(
+            glass_multi(dialogue_rect, c[0], c[1], c[2], skew),
+            layer="master")
+
+    def glass_watch():
+        ## turn glass off once their screen is really gone
+        if store.glass_dialogue and renpy.get_screen("say") is None:
+            glass_set(dialogue=False)
+        if store.glass_choices and renpy.get_screen("choice") is None:
+            glass_set(choices=0)
+
+    config.overlay_screens.append("glass_watch")
+
+default glass_dialogue = False
+default glass_choices = 0
+default glass_applied = (False, 0)
+
+## dialogue + choices, applied to the master layer
+transform glass_multi(p0, p1, p2, p3, skew):
+    mesh True
+    shader "glass.multi"
+    u_only    0.0
+    u_skew    skew
+    u_freq    (60.0, 42.0, 42.0, 0.0)
+    u_panel0  p0
+    u_panel1  p1
+    u_panel2  p2
+    u_panel3  p3
+    u_panel4  (0.0, 0.0, 0.0, 0.0)
+    u_panel5  (0.0, 0.0, 0.0, 0.0)
+    u_panel6  (0.0, 0.0, 0.0, 0.0)
+    u_panel7  (0.0, 0.0, 0.0, 0.0)
+    u_panel8  (0.0, 0.0, 0.0, 0.0)
+    u_panel9  (0.0, 0.0, 0.0, 0.0)
+    u_distort 0.01
+    u_disp    0.25
+    u_dim     0.9
+    u_zoom    1.2
+
+## 6 save / load slots, drawn from inside file_slots
+transform glass_save:
+    mesh True
+    shader "glass.multi"
+    u_only    1.0
+    u_skew    glass_save_skew()
+    u_freq    (60.0, 42.0, 42.0, 0.0)
+    u_panel0  (0.0, 0.0, 0.0, 0.0)
+    u_panel1  (0.0, 0.0, 0.0, 0.0)
+    u_panel2  (0.0, 0.0, 0.0, 0.0)
+    u_panel3  (0.0, 0.0, 0.0, 0.0)
+    u_panel4  glass_save_rect(0)
+    u_panel5  glass_save_rect(1)
+    u_panel6  glass_save_rect(2)
+    u_panel7  glass_save_rect(3)
+    u_panel8  glass_save_rect(4)
+    u_panel9  glass_save_rect(5)
+    u_distort 0.01
+    u_disp    0.25
+    u_dim     0.9
+    u_zoom    1.2
+
+screen glass_watch():
+    timer 0.02 repeat True action Function(glass_watch)
+
+## re-applies the glass after loading a save
+label after_load:
+    $ glass_applied = None
+    $ glass_set()
+    return

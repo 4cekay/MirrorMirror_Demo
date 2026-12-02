@@ -81,20 +81,29 @@ style frame:
 
 screen say(who, what):
 
+
     if who is None:
-        
+        ## narration: glass off
+        timer 0.01 action Function(glass_set, dialogue=False)
+
         frame:
             style "narration"
             text what id "what" style "narration_text"
     else:
+        ## dialogue: glass on
+        timer 0.01 action Function(glass_set, dialogue=True)
+
+
         window:
             id "window"
+
 
             if len(who.strip()) > 0:
                 window:
                     id "nameplate"
                     style "nameplate"
                     text who id "who"
+
 
             text what id "what"
 
@@ -205,6 +214,10 @@ style input:
 
 screen choice(items):
     style_prefix "choice"
+
+
+    timer 0.01 action Function(glass_set, choices=len(items))
+
 
     vbox:
         for i in items:
@@ -677,7 +690,7 @@ screen file_slots(title):
             xpos -0.025
 
             $ line_count = gui.file_slot_cols * gui.file_slot_rows
-                
+
             grid gui.file_slot_cols 6: # max slots = 6
                 style_prefix "slot"
                 xalign 0.0
@@ -699,12 +712,17 @@ screen file_slots(title):
 
                         text "[file_time!t]":
                             style "slot_time_text"
-                            
+
                         if FileSaveName(slot_num):
-                            textbutton _("Delete") :
+                            textbutton _("Delete"):
                                 action FileDelete(slot_num)
                                 style "slot_delete_button"
-                        
+
+            add (gui.main_menu_background if main_menu else gui.game_menu_background):
+                at glass_save
+                xpos -GLASS_SAVE_ORIGIN[0]
+                ypos -GLASS_SAVE_ORIGIN[1]
+
             ## This ensures the input will get the enter event before any of the
             ## buttons do.
             order_reverse True
@@ -721,6 +739,7 @@ style slot_button:
 
     idle_background Frame("gui/load_save/save_idle.png", 10, 10)
     hover_background Frame("gui/load_save/save_hover.png", 10, 10)
+    insensitive_background Frame("gui/load_save/save_idle.png", 10, 10)  # <-- NEW: replaces the blue on empty slots
 
 style slot_button_text:
     properties gui.text_properties("slot_button")
@@ -766,9 +785,7 @@ style slot_delete_button_text:
     idle_color gui.insensitive_color
     hover_color "#a71212"
     hover_underline True
-
     
-
 
 ## Preferences screen ##########################################################
 ##
